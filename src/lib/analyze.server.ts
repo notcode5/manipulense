@@ -4,10 +4,38 @@ import type { AnalysisResult } from "./analysis";
 export const AnalyzeInputSchema = z.object({
   text: z.string().optional(),
   url: z.string().optional(),
+}).superRefine((input, ctx) => {
+  const text = input.text?.trim() ?? "";
+  const url = input.url?.trim() ?? "";
+  if (Boolean(text) === Boolean(url)) {
+    ctx.addIssue({ code: "custom", message: "Enter text or one article link to analyze." });
+    return;
+  }
+  if (text && text.length < 20) {
+    ctx.addIssue({ code: "custom", message: "Please provide at least a couple of sentences." });
+  }
+  if (url) {
+    try {
+      normalizeArticleUrl(url);
+    } catch (error) {
+      ctx.addIssue({
+        code: "custom",
+        message: error instanceof Error ? error.message : "Enter a valid article link.",
+      });
+    }
+  }
+});
+
+const FindingInputSchema = z.object({
+  technique: z.string().min(1),
+  quote: z.string().min(1),
+  explanation: z.string(),
+  severity: z.string().optional(),
 });
 
 export const InoculateInputSchema = z.object({
-  text: z.string().min(20),
+  text: z.string().trim().min(20).max(12000),
+  findings: z.array(FindingInputSchema).max(100),
 });
 
 
