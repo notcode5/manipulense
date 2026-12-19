@@ -7,14 +7,64 @@ export type HistoryItem = {
   at: number;
   kind?: "text" | "url";
   source?: string;
+  preview: string;
+  score: number;
+  techniques: string[];
   result: AnalysisResult;
 };
+
+function isAnalysisResult(value: unknown): value is AnalysisResult {
+  if (typeof value !== "object" || value === null) return false;
+  const result = value as Partial<AnalysisResult>;
+  return (
+    typeof result.score === "number" &&
+    Number.isFinite(result.score) &&
+    typeof result.summary === "string" &&
+    typeof result.text === "string" &&
+    Array.isArray(result.findings) &&
+    result.findings.every(
+      (finding) =>
+        typeof finding.technique === "string" &&
+        typeof finding.quote === "string" &&
+        typeof finding.explanation === "string",
+    )
+  );
+}
+
+export function normalizeHistory(value: unknown): HistoryItem[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item: unknown) => {
+    if (typeof item !== "object" || item === null) return [];
+    const record = item as Partial<HistoryItem>;
+    if (
+      typeof record.id !== "string" ||
+      typeof record.at !== "number" ||
+      !Number.isFinite(record.at) ||
+      !isAnalysisResult(record.result)
+    ) {
+      return [];
+    }
+    const result = record.result;
+    return [
+      {
+        id: record.id,
+        at: record.at,
+        ...(record.kind === "text" || record.kind === "url" ? { kind: record.kind } : {}),
+        ...(typeof record.source === "string" ? { source: record.source } : {}),
+        preview: result.text.slice(0, 100),
+        score: result.score,
+        techniques: result.findings.map((finding) => finding.technique),
+        result,
+      },
+    ];
+  });
+}
 
 export function loadHistory(): HistoryItem[] {
   if (typeof window === "undefined") return [];
   try {
     const raw = localStorage.getItem(HISTORY_KEY);
-    return raw ? (JSON.parse(raw) as HistoryItem[]) : [];
+    return raw ? normalizeHistory(JSON.parse(raw) as unknown).sort((a, b) => b.at - a.at) : [];
   } catch {
     return [];
   }
@@ -23,6 +73,14 @@ export function loadHistory(): HistoryItem[] {
 export function saveHistory(items: HistoryItem[]) {
   try {
     localStorage.setItem(HISTORY_KEY, JSON.stringify(items));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+export function clearHistory() {
+  try {
+    localStorage.removeItem(HISTORY_KEY);
   } catch {
     /* storage unavailable */
   }

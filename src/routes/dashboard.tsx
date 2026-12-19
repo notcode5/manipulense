@@ -71,9 +71,14 @@ function Dashboard() {
               Your manipulation diary
             </h1>
           </div>
-          <Link to="/" className="text-sm text-muted-foreground hover:text-foreground">
-            ← Back
-          </Link>
+          <div className="flex items-center gap-4">
+            <Link to="/history" className="text-sm text-primary hover:underline">
+              Full history
+            </Link>
+            <Link to="/" className="text-sm text-muted-foreground hover:text-foreground">
+              ← Back
+            </Link>
+          </div>
         </header>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

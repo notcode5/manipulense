@@ -6,6 +6,7 @@ import { analyzeManipulation, inoculateManipulation } from "@/lib/analyze.functi
 import { TECHNIQUES, segmentText, techniqueSlug, type AnalysisResult } from "@/lib/analysis";
 import {
   encodeReport,
+  clearHistory,
   loadHistory,
   randomId,
   saveHistory,
@@ -53,38 +54,58 @@ function Index() {
   const [inoculated, setInoculated] = useState<string | null>(null);
   const [open, setOpen] = useState<number | null>(null);
   const shotRef = useRef<HTMLDivElement>(null);
+  const analysisRun = useRef(0);
+  const inoculationRun = useRef(0);
   const analyze = useServerFn(analyzeManipulation);
   const inoculate = useServerFn(inoculateManipulation);
 
   useEffect(() => setHistory(loadHistory()), []);
 
-  const mutation = useMutation<AnalysisResult, Error, { text?: string; url?: string }>({
-    mutationFn: async (input) => (await analyze({ data: input })) as AnalysisResult,
-    onSuccess: (data) => {
+  const mutation = useMutation<
+    AnalysisResult,
+    Error,
+    { kind: "text" | "url"; source: string; requestId: number; request: { text?: string; url?: string } }
+  >({
+    mutationFn: async ({ request }) =>
+      (await analyze({ data: request })) as AnalysisResult,
+    onSuccess: (data, variables) => {
+      if (variables.requestId !== analysisRun.current) return;
       setViewed(data);
       setOpen(null);
       setInoculated(null);
+      inoculationRun.current += 1;
+      inoculation.reset();
       setLinkState("idle");
       setHistory((prev) => {
         const next = [
           {
             id: randomId(),
             at: Date.now(),
-            kind: mode,
-            ...(mode === "url" ? { source: url.trim() } : {}),
+            kind: variables.kind,
+            ...(variables.kind === "url" ? { source: variables.source } : {}),
+            preview: data.text.slice(0, 100),
+            score: data.score,
+            techniques: data.findings.map((finding) => finding.technique),
             result: data,
           } satisfies HistoryItem,
-          ...prev.filter((h) => h.result.text !== data.text),
-        ].slice(0, 50);
+          ...prev.filter((item) => item.result.text !== data.text),
+        ].sort((a, b) => b.at - a.at).slice(0, 50);
         saveHistory(next);
         return next;
       });
     },
   });
 
-  const inoculation = useMutation<{ text: string }, Error, string>({
-    mutationFn: async (t) => (await inoculate({ data: { text: t } })) as { text: string },
-    onSuccess: (d) => setInoculated(d.text),
+  const inoculation = useMutation<
+    { text: string },
+    Error,
+    { text: string; findings: AnalysisResult["findings"]; requestId: number }
+  >({
+    mutationFn: async ({ text: sourceText, findings }) =>
+      (await inoculate({ data: { text: sourceText, findings } })) as { text: string },
+    onSuccess: (data, variables) => {
+      if (variables.requestId === inoculationRun.current) setInoculated(data.text);
+    },
   });
 
   const result = viewed;
@@ -102,11 +123,15 @@ function Index() {
 
   function submit() {
     if (!canSubmit) return;
-    if (mode === "text") mutation.mutate({ text: text.trim() });
-    else mutation.mutate({ url: url.trim() });
+    const source = mode === "text" ? text.trim() : url.trim();
+    const request = mode === "text" ? { text: source } : { url: source };
+    mutation.reset();
+    mutation.mutate({ kind: mode, source, requestId: ++analysisRun.current, request });
   }
 
   function clear() {
+    analysisRun.current += 1;
+    inoculationRun.current += 1;
     setText("");
     setUrl("");
     setViewed(null);
@@ -116,6 +141,32 @@ function Index() {
     setLinkState("idle");
     inoculation.reset();
     mutation.reset();
+  }
+
+  function clearSavedHistory() {
+    clearHistory();
+    setHistory([]);
+  }
+
+  function startInoculation() {
+    if (!result) return;
+    setInoculated(null);
+    inoculation.reset();
+    inoculation.mutate({
+      text: result.text,
+      findings: result.findings,
+      requestId: ++inoculationRun.current,
+    });
+  }
+
+  function openHistoryItem(item: HistoryItem) {
+    analysisRun.current += 1;
+    inoculationRun.current += 1;
+    mutation.reset();
+    inoculation.reset();
+    setViewed(item.result);
+    setOpen(null);
+    setInoculated(null);
   }
 
   async function copyLink() {
@@ -191,7 +242,10 @@ function Index() {
               {(["text", "url"] as const).map((m) => (
                 <button
                   key={m}
-                  onClick={() => setMode(m)}
+                  onClick={() => {
+                    setMode(m);
+                    mutation.reset();
+                  }}
                   className={`rounded-md px-4 py-1.5 text-sm font-medium transition-colors ${
                     mode === m
                       ? "bg-card text-foreground shadow-sm"
@@ -252,11 +306,7 @@ function Index() {
               {history.slice(0, 5).map((h) => (
                 <button
                   key={h.id}
-                  onClick={() => {
-                    setViewed(h.result);
-                    setOpen(null);
-                    setInoculated(null);
-                  }}
+                  onClick={() => openHistoryItem(h)}
                   className={`flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 text-left transition-colors hover:bg-accent ${
                     result?.text === h.result.text ? "ring-1 ring-primary" : ""
                   }`}
@@ -271,7 +321,7 @@ function Index() {
                     {h.result.score}
                   </span>
                   <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-                    {h.result.text.slice(0, 90)}
+                    {h.preview}
                   </span>
                   <span className="shrink-0 text-xs text-muted-foreground">
                     {new Date(h.at).toLocaleTimeString([], {
@@ -281,6 +331,14 @@ function Index() {
                   </span>
                 </button>
               ))}
+            </div>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+              <Link to="/history" className="text-sm text-primary hover:underline">
+                Open full history →
+              </Link>
+              <Button variant="ghost" size="sm" onClick={clearSavedHistory}>
+                Clear history
+              </Button>
             </div>
           </section>
         )}
@@ -347,7 +405,7 @@ function Index() {
                 {linkState === "copied" ? "Link copied!" : "Copy link"}
               </Button>
               <Button
-                onClick={() => inoculation.mutate(result.text)}
+                onClick={startInoculation}
                 disabled={inoculation.isPending}
               >
                 {inoculation.isPending ? "Purifying…" : "Inoculate this text"}
@@ -446,7 +504,7 @@ function Index() {
           <span className="group inline-flex items-center gap-2">
             <span className="text-lg">🦊</span>
             <Link
-              to="/dashboard"
+              to="/history"
               className="text-sm text-primary opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus:opacity-100"
             >
               Dashboard
